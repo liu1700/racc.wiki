@@ -1,111 +1,128 @@
 # Session Lifecycle
 
-[< Home](./Home.md) | [< Technical Architecture](./Technical-Architecture.md)
+[< Home](Home.md) | [< Technical Architecture](Technical-Architecture.md)
+
+## Repo Import Flow
+
+Repos are first-class objects. Before creating sessions, the user imports a local git repo:
+
+```
+User clicks "Import Repo"
+        |
+        v
+[1] Native folder picker opens (tauri-plugin-dialog)
+        |
+        v
+[2] Backend validates .git directory exists
+    - Rejects if already imported (duplicate check)
+        |
+        v
+[3] Repo inserted into SQLite (~/.racc/racc.db)
+    - Stores: id, path, name (derived from path), added_at
+        |
+        v
+[4] Repo appears in sidebar, ready for agent sessions
+```
 
 ## Session Creation Flow
 
-When a user clicks "New Session", they specify: **target machine**, **project**, **branch**, and **agent type**. Everything else is automated:
+Within an imported repo, users launch agent sessions via the NewAgentDialog:
 
 ```
-User clicks "New Session"
+User clicks [+] on a repo
         |
         v
-[1] Environment Preparation
-    - Create git worktree on target machine
-    - (Optional) Spin up Docker Sandbox
+[1] Configure session
+    - Select agent (currently Claude Code)
+    - Choose: "Run in repo" or "Create worktree"
+    - If worktree: provide branch name
         |
         v
-[2] Session Persistence
-    - Create named tmux session: otte-{project}-{branch}
-    - Set working directory to worktree path
+[2] Environment Preparation
+    - (If worktree) git worktree add at ~/racc-worktrees/{repo}/{branch}
         |
         v
-[3] Agent Startup
-    - Launch specified coding agent inside tmux session
+[3] Session Persistence
+    - Insert session record into SQLite with status "Running"
+    - Store: repo_id, agent type, worktree_path, branch, timestamps
         |
         v
-[4] Network Configuration
-    - Register Portless naming
-    - (If remote) Configure Tailscale Serve
+[4] PTY Spawn
+    - ptyManager.spawnPty() creates native PTY process
+    - Working directory set to worktree or repo path
+    - Shell inherits user environment
         |
         v
-[5] Communication Channel
-    - Establish IDE <-> tmux PTY/send-keys channel
+[5] Agent Startup
+    - After 100ms delay, agent command (e.g., "claude") sent to PTY stdin
         |
         v
-[6] State Registration
-    - Register session in dashboard
-    - Begin monitoring (cost, activity, status)
+[6] Communication Channel
+    - usePtyBridge hook wires up:
+      • PTY output → xterm.js rendering (with buffer for session switching)
+      • xterm.js keyboard input → PTY stdin
+      • Terminal resize → PTY resize
+        |
+        v
+[7] State Registration
+    - Session appears nested under repo in sidebar with green "Running" dot
+    - Cost monitoring begins via JSONL file polling (10s interval)
 ```
 
 ## State Machine
 
 ```
-                    +----------+
-  User clicks  ---->| Creating |
-  "New Session"     +----+-----+
-                         |
-                    success / failure
-                    /              \
                +---v---+      +---v---+
                |Running|      | Error |
                +---+---+      +-------+
                    |
           +--------+--------+
-          |        |        |
-     agent asks  user     network
-     for input   pauses   drops
-          |        |        |
-     +----v---+ +--v---+ +-v-----------+
-     |Waiting | |Paused| |Disconnected |
-     +----+---+ +--+---+ +------+------+
-          |        |             |
-     user responds | user       IDE reconnects
-          |        | resumes    |
-          +---+----+      +-----+
-              |            |
-          +---v---+   +---v---+
-          |Running|   |Running|
-          +---+---+   +-------+
-              |
-         agent exits
-              |
-         +----v-----+
-         |Completed  |
-         +----------+
+          |                  |
+     user stops          app closes /
+     session             PTY dies
+          |                  |
+     +----v-----+    +------v------+
+     |Completed |    |Disconnected |
+     +----------+    +------+------+
+                            |
+                     app restarts,
+                     reconcile_sessions()
+                     marks all Running → Disconnected
 ```
 
 ### State Definitions
 
 | State | Meaning | Entry Trigger | User Can... |
 |-------|---------|---------------|-------------|
-| **Creating** | Setting up worktree, sandbox, tmux | User clicks "New Session" | Wait or cancel |
-| **Running** | Agent is actively executing | Creation completes / resume / input provided | View terminal, pause, stop |
-| **Waiting** | Agent needs user input or approval | Agent asks a question / permission request | Respond, approve/reject |
-| **Paused** | User-initiated pause | User clicks "Pause" | Resume, stop, review changes |
-| **Disconnected** | IDE lost connection, agent still running | SSH/network interruption | Reconnect (auto or manual) |
-| **Completed** | Agent finished its task | Agent process exits cleanly | Review changes, start new task |
-| **Error** | Agent crashed or exited abnormally | Process crash / non-zero exit | View logs, retry, stop |
+| **Running** | Agent is actively executing in PTY | Session created, PTY spawned successfully | View terminal, send input, stop |
+| **Completed** | Session stopped by user | User clicks stop → PTY killed, DB updated | Remove session record |
+| **Disconnected** | PTY process no longer exists | App restart — reconciliation marks all previously Running sessions | Remove session record |
+| **Error** | Session creation or operation failed | PTY spawn failure / unexpected error | Remove, retry |
 
-### Key Design: "Session Immortality"
+### Key Design: Reconciliation on Startup
 
-The **Disconnected** state is the cornerstone of OTTE's session model.
+On app startup, `reconcile_sessions()` handles the fact that PTY state is in-memory and lost on restart:
 
-**Scenario:** Developer closes laptop at the office. Agent continues working on the remote VPS inside tmux. Developer opens laptop at home. IDE auto-discovers the tmux session, reattaches, and the dashboard updates — as if nothing happened.
+1. Query SQLite for sessions with status `Running`
+2. Update ALL of them to `Disconnected` (PTY processes cannot survive app restart)
+3. Return full repo + session list to frontend
 
-This is possible because:
-1. The agent runs inside tmux, not inside the IDE
-2. tmux sessions persist across any client disconnection
-3. The daemon on each machine continuously tracks session state
-4. The IDE client is stateless — it queries the daemon on connect
+**Tradeoff:** Unlike tmux-based sessions, PTY processes do not survive app crashes. This is a deliberate simplification — session immortality via remote execution is planned for v0.2.
 
 ### Session Cleanup
 
-When a session reaches **Completed** or is terminated:
+- **Stop session:** kills PTY process via `ptyManager.killPty()`, updates SQLite status to `Completed`
+- **Remove session:** kills PTY (if running), deletes SQLite record (only if not `Running`)
+- **Remove repo:** only allowed if no `Running` sessions; cascades to delete all session records
+- **App close:** `killAll()` terminates all active PTY processes via window `beforeunload` event
 
-1. Prompt user: keep or delete the worktree?
-2. If delete: remove git worktree, destroy tmux session, tear down Docker container (if any)
-3. Archive session metadata (cost, activity log, duration) for historical tracking
-4. Remove from active dashboard, add to session history
+### PTY Buffer Management
 
-[Next: Competitive Analysis >](./Competitive-Analysis.md)
+When switching between sessions, the terminal needs to display previous output:
+
+- Each PTY accumulates output in a `Uint8Array[]` buffer managed by `ptyManager.ts`
+- Maximum buffer size: **1MB per session** (oldest chunks dropped when exceeded)
+- On session switch, `usePtyBridge` replays the buffer into xterm.js
+- Live output continues streaming after replay completes
+
+[Next: Competitive Analysis >](Competitive-Analysis.md)

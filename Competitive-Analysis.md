@@ -1,14 +1,14 @@
 # Competitive Analysis
 
-[< Home](./Home.md) | [< Session Lifecycle](./Session-Lifecycle.md)
+[< Home](Home.md) | [< Session Lifecycle](Session-Lifecycle.md)
 
 ## Landscape
 
-OTTE occupies a unique position: it is **not** a coding AI, **not** a code editor, but an **orchestration layer** for existing coding agents.
+Racc occupies a unique position: it is **not** a coding AI, **not** a code editor, but an **orchestration layer** for existing coding agents.
 
 ## Comparison Matrix
 
-| Dimension | OTTE | CLI Tools (Claude Squad, Codeman) | IDE Agents (Cursor, Windsurf) |
+| Dimension | Racc | CLI Tools (Claude Squad, Codeman) | IDE Agents (Cursor, Windsurf) |
 |-----------|------|-----------------------------------|-------------------------------|
 | **Multi-session** | Native visual dashboard | CLI or simple WebUI | Single-session sidebar |
 | **Agent choice** | Any terminal agent | Usually tied to one agent | Locked to vendor model |
@@ -21,21 +21,20 @@ OTTE occupies a unique position: it is **not** a coding AI, **not** a code edito
 
 ### 1. Pluggable Agents (strongest differentiator)
 
-Cursor locks users into their models. Windsurf locks into Codeium. OTTE lets users **choose which agent to use per task**.
+Cursor locks users into their models. Windsurf locks into Codeium. Racc lets users **choose which agent to use per task**.
 
 Why this matters now: AI model capabilities are evolving rapidly. A new model drops every few weeks. Users want to try Claude Code today, switch to Aider tomorrow, test Codex next week. Vendor lock-in is the #1 risk in the agentic coding space.
 
-OTTE's agent-agnostic design means users never have to choose between their IDE and the best available agent.
+Racc's agent-agnostic design means users never have to choose between their IDE and the best available agent.
 
-### 2. Session Immortality (secondary moat)
+### 2. Session Resilience (secondary moat)
 
-tmux + Tailscale enables true fire-and-forget workflows:
-- Start a task at work
-- Close laptop
-- Agent keeps working on VPS
-- Review results at home
+Native PTY management with SQLite persistence provides:
+- Graceful cleanup on app close
+- Session reconciliation on restart (orphaned sessions marked Disconnected)
+- Output buffer replay when switching between sessions
 
-No competing product offers this level of session resilience for agentic coding.
+Planned for v0.2: Tailscale + remote execution for true fire-and-forget workflows (start at work, agent keeps running on VPS, review at home).
 
 ## What We Do NOT Compete On
 
@@ -54,4 +53,4 @@ This is a deliberate non-compete strategy. We complement existing tools rather t
 | Open-source CLI tools become "good enough" | Medium | Visual UX and cross-machine management are hard to replicate in CLI |
 | New entrant builds same product | Medium | Ship fast, build community, iterate on UX |
 
-[Next: Roadmap >](./Roadmap.md)
+[Next: Roadmap >](Roadmap.md)
