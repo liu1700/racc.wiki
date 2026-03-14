@@ -26,13 +26,16 @@ User clicks "Import Repo"
 
 ## Session Creation Flow
 
-Within an imported repo, users launch agent sessions via the NewAgentDialog:
+Within an imported repo, users create tasks and launch agent sessions through the Task Board. Clicking [+] on a repo in the sidebar switches to the Task Board with the new-task input ready. Sessions are created when a task is "fired":
 
 ```
-User clicks [+] on a repo
+User clicks [+] on a repo → Task Board opens with input focused
         |
         v
-[1] Configure session
+[1] Create task (type description, press Enter)
+        |
+        v
+[2] Fire task → Configure session
     - Select agent (currently Claude Code)
     - Skip permissions checkbox (default: on) — appends --dangerously-skip-permissions
     - Choose: "Run in repo" or "Create worktree"
@@ -100,7 +103,7 @@ User clicks [+] on a repo
 
 | State | Meaning | Entry Trigger | User Can... |
 |-------|---------|---------------|-------------|
-| **Running** | Agent is actively executing in PTY | Session created or reattached, PTY spawned successfully | View terminal, send input, stop |
+| **Running** | Agent is actively executing in PTY | Session created or reattached, PTY spawned successfully | View terminal, send input, stop, remove |
 | **Completed** | Session stopped by user | User clicks stop → PTY killed, DB updated | Reattach, remove session |
 | **Disconnected** | PTY process no longer exists | App restart — reconciliation marks all previously Running sessions | Reattach, remove session |
 | **Error** | Session creation or operation failed | PTY spawn failure / unexpected error | Remove, retry |
@@ -130,8 +133,10 @@ Disconnected and Completed sessions can be reattached via the ▶ button in the 
 ### Session Cleanup
 
 - **Stop session:** kills PTY process via `ptyManager.killPty()`, updates SQLite status to `Completed`
-- **Remove session:** confirmation dialog required; kills PTY (if running), deletes SQLite record (only if not `Running`)
+- **Remove session:** confirmation dialog required; any session can be removed regardless of status
+  - If the session is `Running`, the backend marks it as `Completed` first, then the frontend kills the PTY and stops tracking
   - If the session has a worktree, dialog shows an optional checkbox to also delete the worktree via `git worktree remove --force`
+  - Deletes the SQLite session record and triggers batch analysis cleanup
 - **Remove repo:** only allowed if no `Running` sessions; cascades to delete all session records
 - **App close:** `killAll()` terminates all active PTY processes via window `beforeunload` event
 
