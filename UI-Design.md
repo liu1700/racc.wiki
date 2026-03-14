@@ -15,7 +15,7 @@ Three-panel layout, left to right:
 |  (~15%)        |         (~55%)                     |   (~30%)             |
 |                |                                    |                      |
 |  Session List  |  Agent Terminal (PTY / xterm.js)   |  AI Assistant        |
-|  + Quick       |  ── or ──                          |  Cost Dashboard      |
+|  + Quick       |  ── or ──                          |  Usage Dashboard     |
 |    Actions     |  Diff Review View                  |                      |
 |                |  (switchable)                      |                      |
 |  [New]         |                                    |                      |
@@ -23,8 +23,12 @@ Three-panel layout, left to right:
 |  [Stop]        |                                    |                      |
 |                |                                    |                      |
 +----------------+------------------------------------+----------------------+
+|  Activity Panel (collapsible, auto-show/hide)                              |
+|  ● claude-code (feat/auth)          Reading src/auth/login.ts              |
+|  ● claude-code (fix/nav)            Running command: npm test              |
++----------------------------------------------------------------------------+
 |                        Global Status Bar                                   |
-|  Total Cost: $X.XX | This Week: $X.XX | Quota: XX% | Active Sessions: N   |
+|  ▲ Sessions: 2 running | Total Tokens: XX.Xk | This Week: XX.Xk          |
 +----------------------------------------------------------------------------+
 ```
 
@@ -85,7 +89,9 @@ Status uses a **single preattentive channel** (color hue) so problems pop out au
 - **Running status pulse (implemented):** Running session dots use a subtle opacity animation (2s cycle) for ambient activity indication without distraction
 - **Hover transitions (implemented):** All interactive elements use `transition-colors duration-150` for smooth visual feedback
 - Quick actions per repo: [+] Launch new session, [×] Remove repo
-- Quick actions per session: Stop (if running), Remove (if not running)
+- Quick actions per session:
+  - Running: [■] Stop session
+  - Not running: [▶] Reattach session (re-spawn PTY with `claude --continue`), [×] Remove session (with confirmation dialog; worktree sessions offer optional `git worktree remove`)
 - Import Repo button opens native folder picker
 
 ### Status Colors
@@ -114,6 +120,40 @@ Currently terminal-only mode:
 - Buffer replay on session switch (up to 1MB per session)
 - Async dynamic import of xterm to avoid blocking initial render
 - Placeholder message when no active session selected
+- **Chinese IME compatibility:** `usePtyBridge` intercepts Shift+punctuation at the `keydown` level, bypassing IME mode-switching to ensure characters like `?`, `!`, `@` are correctly sent to the PTY
+
+### File Viewer Mode (implemented)
+
+A zero-footprint overlay for viewing source code and documentation — appears on demand, disappears completely when closed. Designed around progressive disclosure (Information Foraging Theory) so developers see only what they need before deciding what instructions to give agents.
+
+**Triggers:**
+- **Cmd+P** — Opens the command palette for fuzzy file search (global shortcut)
+- **Cmd+Click on terminal paths** — xterm.js link provider detects file path patterns and opens the file with optional line scroll
+- **Pi Agent `read_file` tool** — Assistant reads files inline (≤30 lines) with an "Open Full File" button to launch the overlay
+
+**Overlay design:**
+- Positioned as `absolute inset-0 z-30` within the center `<main>` panel (sidebar remains visible for preattentive status monitoring)
+- 95% opacity (`bg-surface-0/95`) to avoid figure-ground interference
+- 150ms fade transition for smooth appearance/disappearance
+- Shiki syntax highlighting with `github-dark-default` theme and CSS counter-based line numbers
+- Top bar: file path, line count, language, encoding, truncation indicator
+- Bottom status strip: branch, session status, elapsed time
+
+**Keyboard shortcuts:**
+
+| Shortcut | Action |
+|----------|--------|
+| `Cmd+P` | Open command palette (fuzzy file search) |
+| `Cmd+F` | Open in-file search (when overlay is open) |
+| `Ctrl+G` | Jump to line number |
+| `Enter` / `Shift+Enter` | Navigate to next/previous search match |
+| `Esc` | Layered dismiss: search bar → viewer → close |
+
+**Command palette:**
+- Fixed overlay (`fixed inset-0 z-40`) covering the entire viewport
+- Fuzzy matching via `nucleo-matcher` with 100ms debounced search
+- Keyboard navigation: Arrow keys to select, Enter to open, Esc to close
+- Respects `.gitignore` via the `ignore` crate
 
 ### Diff Review Mode *(planned)*
 - Placeholder component exists (`DiffViewer.tsx`)
@@ -123,38 +163,76 @@ Currently terminal-only mode:
 
 ## Right Panel — Intelligence Dashboard
 
-### Cost Dashboard (implemented)
+### Usage Dashboard (implemented)
 - Polls `get_project_costs` every 10 seconds
-- Displays: total estimated cost, session count
-- Token breakdown: input, output, cache creation, cache read tokens
-- Model-aware pricing: Opus ($15/$75), Sonnet ($3/$15), Haiku ($0.80/$4) per 1M tokens
-- Silent failure if cost data is unavailable
+- Displays: session count, total tokens (input + output)
+- Token breakdown: input, output
+- Silent failure if usage data is unavailable
 
 ### AI Assistant (implemented)
 
-A global AI assistant ("butler") that lives below the cost tracker. Powered by `@mariozechner/pi-ai` and `@mariozechner/pi-agent-core` running as a Tauri sidecar binary (compiled with `bun build --compile`).
+A global AI assistant ("butler") that lives below the usage tracker. Powered by `@mariozechner/pi-ai` and `@mariozechner/pi-agent-core` running as a Tauri sidecar binary (compiled with `bun build --compile`).
 
 **v1 capability:** Diff summary & risk triage.
 
 - **Streaming chat UI** with markdown rendering (`react-markdown`) for code blocks, headings, lists
-- **Three tools:** `get_all_sessions` (global awareness), `get_session_diff` (git diff per session), `get_session_costs` (token/cost data per session)
-- **Quick action buttons** above the input field pre-fill common prompts ("Summarize Diff", "Costs")
+- **Three tools:** `get_all_sessions` (global awareness), `get_session_diff` (git diff per session), `get_session_costs` (token usage data per session)
+- **Quick action buttons** above the input field pre-fill common prompts ("Summarize Diff", "Usage")
 - **OpenRouter provider** — single API key gives access to all major models (Anthropic, OpenAI, Google, etc.)
 - **Setup flow:** Inline configuration panel shown when no API key is set; key entry validates against OpenRouter and populates a model picker
 - **Conversation persistence:** All messages stored in SQLite (`assistant_messages` table) and hydrated on app restart
-- **Cost tracking:** The assistant's own LLM spend is displayed in the panel header, separate from agent session costs
+- **Usage tracking:** The assistant's own LLM spend is displayed in the panel header, separate from agent session usage
 - **Sidecar lifecycle:** Spawned lazily on first interaction, stays alive for the app session, graceful shutdown on app close
 
 **Architecture:** Frontend → Rust → sidecar (stdin/stdout JSON lines) → OpenRouter → LLM. Tool calls are relayed back to Rust for git/SQLite operations.
 
 This replaces the previously planned Activity Log. The assistant provides higher-value intelligence (risk triage, change summarization) over raw event lists. Structured event tracking is deferred.
 
+## Activity Panel (implemented)
+
+A collapsible panel between the main content area and the StatusBar that shows one compact horizontal bar per active session, displaying a real-time action summary parsed from PTY output. Operates at Tier 1–2 (ambient/informational) in the notification architecture — provides peripheral awareness without demanding attention.
+
+**Cognitive design grounding:**
+- **Single cognitive chunk per session:** Each bar compresses a session into status color + identifier + action text, staying within Cowan's 4±1 limit
+- **Information scent for foraging:** Action summary (e.g., "Reading src/auth/login.ts") provides enough scent to decide whether to investigate without switching
+- **Preattentive pop-out:** Status color is the sole preattentive channel — amber (waiting for approval) or red (error) pops out among green (running) peers
+- **Mode separation:** Auto-shows during monitoring mode (sessions running), auto-hides when empty
+
+**Each session bar (28px height):**
+- Left: Status color dot (6px, `status-*` colors, `animate-status-pulse` for running) + agent name + branch
+- Right: Current action + detail (file path, command), truncated with ellipsis
+- Click: Switches to that session (same as sidebar click)
+- Active session: Subtle left border accent (`border-l-2 border-accent`)
+
+**Action-to-color mapping:**
+
+| Action | Dot color | Token |
+|--------|-----------|-------|
+| Reading, Editing, Writing, Running command, Searching, Thinking | Green | `status-running` |
+| Waiting for approval | Amber | `status-waiting` |
+| Idle (>10s no output) | Dimmed green | `status-running/50` |
+| Completed (exit 0) | Blue | `status-completed` |
+| Completed (non-zero exit) | Red | `status-error` |
+
+**PTY output parsing:** A frontend service (`ptyOutputParser.ts`) subscribes to each running session's PTY output via `ptyManager.subscribe()`, strips ANSI escape sequences, and matches Claude Code output patterns (tool use, permission prompts, exit codes, thinking indicators). Agent-specific — uses a parser registry (`Record<string, AgentParser>`) for future extensibility to Aider/Codex.
+
+**Auto-open/close behavior:**
+- Panel auto-opens when a session starts (unless user manually dismissed it)
+- User dismissal via header ▾ button sets `activityPanelDismissed = true`, suppressing auto-open
+- Dismissed state resets when going from zero to one running session
+- StatusBar ▲/▼ chevron provides a simple toggle without dismissal semantics
+
+**Completed session fade-out:** Bars hold visible for 4 seconds then fade over 1 second (`animate-fade-out` CSS animation), then are removed from the panel. Panel auto-collapses when the last activity fades out.
+
+**Implementation:** `ActivityPanel.tsx` component, `ptyOutputParser.ts` service, activity state in `sessionStore.ts`. Lifecycle hooks wire `startTracking` after `spawnPty` and `stopTracking` before `killPty`.
+
 ## Global Status Bar (implemented)
 
 Fixed bottom bar showing:
+- **Activity panel toggle (implemented):** ▲/▼ chevron button, shown when activities exist, toggles the Activity Panel visibility
 - **Categorical session summary (implemented):** Color-coded counts by status category (e.g., "2 running · 1 error · 1 completed") with status-colored numbers — only non-zero categories shown. Enables the developer to hold system state as categorical chunks rather than N individual items.
+- **Token usage (implemented):** Total Tokens and This Week counts, polled from `get_project_costs` every 10s
 - Connection status indicator (green dot)
-- Placeholder cost displays (to be connected to real-time aggregation)
 
 ## Notification Architecture
 
@@ -162,8 +240,8 @@ A five-tier alert system designed to prevent alarm fatigue (healthcare data show
 
 | Tier | Type | Implementation | Interruption |
 |------|------|----------------|--------------|
-| **1 — Ambient** | Status indicators | Color dot per session in sidebar | None — preattentive |
-| **2 — Informational** | Progress updates | Subtle border pulse on session card | None — peripheral |
+| **1 — Ambient** | Status indicators | Color dot per session in sidebar + Activity Panel | None — preattentive |
+| **2 — Informational** | Progress updates | Activity Panel action summaries (e.g., "Reading src/App.tsx") | None — peripheral |
 | **3 — Advisory** | Task complete | Non-blocking toast with soft chime | Low |
 | **4 — Warning** | Error/blocked | Persistent amber banner + distinctive tone | Medium |
 | **5 — Critical** | Security/data loss | Modal overlay + urgent sound | High |

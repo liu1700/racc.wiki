@@ -22,8 +22,11 @@ Racc uses a **single-process Tauri 2.x** architecture. The Rust backend and Reac
 |  |  | PTY Manager         |  |     |  | Cost Tracker            | | |
 |  |  | (ptyManager.ts)     |  |     |  | (cost.rs)               | | |
 |  |  +---------------------+  |     |  +-------------------------+ | |
-|  |  | UI Components       |  |     |  | SQLite DB               | | |
-|  |  | Sidebar / CostTracker|  |     |  | (db.rs)                 | | |
+|  |  | PTY Output Parser   |  |     |  | SQLite DB               | | |
+|  |  | (ptyOutputParser.ts)|  |     |  | (db.rs)                 | | |
+|  |  +---------------------+  |     |  +-------------------------+ | |
+|  |  | UI Components       |  |     |                               | |
+|  |  | Sidebar/ActivityPanel|  |     |                               | |
 |  |  +---------------------+  |     |  +-------------------------+ | |
 |  +---------------------------+     +-------------------------------+ |
 |                                                                      |
@@ -44,7 +47,7 @@ Racc uses a **single-process Tauri 2.x** architecture. The Rust backend and Reac
 |-------|-----------|----------------|
 | **Frontend** | React 19 + xterm.js + Zustand | Render UI, terminal display, state management |
 | **IPC** | Tauri `invoke()` | Frontend ↔ Rust communication via `#[tauri::command]` |
-| **Backend** | Rust (Tauri commands) | Session CRUD, git worktrees, cost tracking |
+| **Backend** | Rust (Tauri commands) | Session CRUD, git worktrees, token usage tracking |
 | **Terminal I/O** | `tauri-plugin-pty` | Spawn/kill PTY processes, stream data to xterm.js |
 | **Persistence** | SQLite | Repos and sessions stored in `~/.racc/racc.db` |
 | **AI Assistant** | Sidecar binary (pi-ai + pi-agent-core) | Diff summary, risk triage, session queries via OpenRouter LLM |
@@ -63,10 +66,13 @@ Racc uses a **single-process Tauri 2.x** architecture. The Rust backend and Reac
 
 **Risk:** WebView cross-platform inconsistency (WebView2 on Windows, WKWebView on macOS, WebKitGTK on Linux). Requires extra cross-platform testing investment.
 
+**macOS menu:** A custom minimal menu (Racc + Edit) replaces the default Tauri menu to prevent the macOS Help menu from intercepting keyboard events in the WebView terminal.
+
 **Frontend stack:**
 - React 19 + TypeScript 5.8
 - xterm.js 5.5 with FitAddon for responsive terminal sizing
 - Zustand 5 for state management
+- Shiki for syntax highlighting (VS Code-compatible TextMate grammars, `github-dark-default` theme)
 - Tailwind CSS 3.4 with custom design tokens
 - Vite 6.3 for dev server and builds
 
@@ -80,7 +86,7 @@ Repos and sessions are persisted in SQLite (`~/.racc/racc.db`). PTY processes pr
 - Sessions can run directly in the repo or in an isolated git worktree
 - On app startup, `reconcile_sessions()` marks all previously `Running` sessions as `Disconnected` (since PTY state is in-memory and lost on restart)
 - On app close, `killAll()` cleans up all active PTY processes
-- Cost tracking reads Claude Code JSONL files from `~/.claude/projects/{encoded_path}/*.jsonl`
+- Token usage tracking reads Claude Code JSONL files from `~/.claude/projects/{encoded_path}/*.jsonl`
 
 **Schema (v3):**
 - `repos` table: id, path, name, added_at
@@ -135,10 +141,11 @@ All Tauri commands are registered in `lib.rs` and organized into modules:
 
 | Module | Commands | Purpose |
 |--------|----------|---------|
-| `session.rs` | `import_repo`, `list_repos`, `remove_repo`, `create_session`, `stop_session`, `remove_session`, `reconcile_sessions` | Session and repo lifecycle management |
+| `session.rs` | `import_repo`, `list_repos`, `remove_repo`, `create_session`, `stop_session`, `remove_session`, `reattach_session`, `reconcile_sessions` | Session and repo lifecycle management |
 | `git.rs` | `create_worktree`, `delete_worktree`, `get_diff` | Git worktree operations and diff |
-| `cost.rs` | `get_project_costs` | Parse Claude Code JSONL usage files, calculate costs with model-specific pricing |
-| `assistant.rs` | `set_assistant_config`, `get_assistant_config`, `save_assistant_message`, `get_assistant_messages`, `get_all_sessions_for_assistant`, `get_session_diff_for_assistant`, `get_session_costs_for_assistant`, `assistant_send_message`, `assistant_read_response`, `assistant_shutdown` | AI assistant config, message persistence, session queries, sidecar process management |
+| `cost.rs` | `get_project_costs` | Parse Claude Code JSONL usage files, aggregate token counts (total + weekly) |
+| `assistant.rs` | `set_assistant_config`, `get_assistant_config`, `save_assistant_message`, `get_assistant_messages`, `get_all_sessions_for_assistant`, `get_session_diff_for_assistant`, `get_session_costs_for_assistant`, `read_file_for_assistant`, `assistant_send_message`, `assistant_read_response`, `assistant_shutdown` | AI assistant config, message persistence, session queries, file reading relay, sidecar process management |
+| `file.rs` | `read_file`, `search_files` | Read file content with language detection and truncation; fuzzy file search using `nucleo-matcher` with `.gitignore` support via `ignore` crate |
 | `db.rs` | (internal) | SQLite initialization, schema migrations |
 
 ### Frontend Component Architecture
@@ -148,14 +155,18 @@ All Tauri commands are registered in `lib.rs` and organized into modules:
 | `App.tsx` | Root layout | Three-panel layout orchestrator, calls `initialize()` on mount |
 | `Terminal.tsx` | Center panel | xterm.js renderer with FitAddon, async dynamic import |
 | `Sidebar.tsx` | Left panel | Repo list with nested sessions, status indicators, quick actions |
-| `NewAgentDialog.tsx` | Modal | Agent selector, worktree toggle, branch input |
+| `NewAgentDialog.tsx` | Modal | Agent selector, skip-permissions toggle, worktree toggle, branch input |
+| `RemoveSessionDialog.tsx` | Modal | Removal confirmation with optional worktree cleanup checkbox |
 | `ImportRepoDialog.tsx` | Modal | Native folder picker integration |
-| `CostTracker.tsx` | Right panel | Polls `get_project_costs` every 10s, displays token/cost breakdown |
+| `CostTracker.tsx` | Right panel | Polls `get_project_costs` every 10s, displays token usage breakdown |
 | `AssistantPanel.tsx` | Right panel | AI assistant container — switches between setup and chat views |
 | `AssistantSetup.tsx` | Right panel | OpenRouter API key input and model selection |
 | `AssistantChat.tsx` | Right panel | Message list, streaming display, quick actions, text input |
 | `AssistantMessage.tsx` | Right panel | Single message bubble with markdown rendering (`react-markdown`) |
+| `FileViewer.tsx` | Center panel (overlay) | Full file viewer with Shiki syntax highlighting, Cmd+F search, Ctrl+G jump-to-line |
+| `CommandPalette.tsx` | Global overlay | Fuzzy file search (Cmd+P), keyboard navigation, debounced search |
+| `fileViewerStore.ts` | Store | File viewer and command palette state — overlay, palette, search results, `openFile()` action |
 | `DiffViewer.tsx` | Center panel | Placeholder (P1 feature) |
-| `StatusBar.tsx` | Bottom bar | Active session count, connection status |
+| `StatusBar.tsx` | Bottom bar | Session counts, total/weekly token usage, connection status |
 
 [Next: Session Lifecycle >](Session-Lifecycle.md)
